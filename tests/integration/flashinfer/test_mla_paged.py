@@ -662,3 +662,77 @@ def test_mla_paged_prefill_apply_substitution_ps64(tmp_path, monkeypatch):
 
 if __name__ == "__main__":
     pytest.main(sys.argv)
+
+
+class _FakeMLAWrapper:
+    def __init__(self):
+        self.run_calls = []
+        self.sentinel = torch.empty(0)
+
+    def plan(
+        self,
+        qo_indptr=None,
+        kv_indptr=None,
+        kv_indices=None,
+        kv_len_arr=None,
+        num_heads=None,
+        head_dim_ckv=None,
+        head_dim_kpe=None,
+        page_size=None,
+        causal=None,
+        sm_scale=None,
+        q_data_type=None,
+        kv_data_type=None,
+    ):
+        return None
+
+    def run(
+        self,
+        q_nope=None,
+        q_pe=None,
+        ckv_cache=None,
+        kpe_cache=None,
+        out=None,
+        lse=None,
+        return_lse=False,
+    ):
+        self.run_calls.append((q_nope, q_pe, ckv_cache, kpe_cache))
+        return self.sentinel
+
+
+@pytest.mark.parametrize("is_decode", [True, False])
+def test_mla_paged_fallback_forwards_original_call_args(is_decode):
+    from flashinfer_bench.integration.flashinfer.adapters.mla_paged import MLAPagedAdapter
+
+    adapter = MLAPagedAdapter()
+    plan_spec, run_spec = adapter.targets()
+    plan = adapter.make_wrapper(plan_spec, _FakeMLAWrapper.plan)
+    run = adapter.make_wrapper(run_spec, _FakeMLAWrapper.run)
+
+    H, D_ckv, D_kpe = 16, 512, 64
+    batch = 2
+    num_q = batch if is_decode else 5
+    qo_indptr = torch.tensor([0, 1, 2] if is_decode else [0, 3, 5], dtype=torch.int32)
+    kv_indptr = torch.tensor([0, 3, 5], dtype=torch.int32)
+    kv_indices = torch.arange(5, dtype=torch.int32)
+    kv_len_arr = torch.tensor([3, 2], dtype=torch.int32)
+
+    q_nope = torch.zeros(num_q, H, D_ckv, dtype=torch.bfloat16)
+    q_pe = torch.zeros(num_q, H, D_kpe, dtype=torch.bfloat16)
+    ckv = torch.zeros(5, 1, D_ckv, dtype=torch.bfloat16)
+    kpe = torch.zeros(5, 1, D_kpe, dtype=torch.bfloat16)
+
+    inst = _FakeMLAWrapper()
+    plan(inst, qo_indptr, kv_indptr, kv_indices, kv_len_arr, H, D_ckv, D_kpe, 1, causal=True)
+
+    # No apply/tracing runtime is active, so apply() goes straight to the fallback,
+    # which must replay the caller's original positional and keyword arguments.
+    ret = run(inst, q_nope, q_pe, ckv_cache=ckv, kpe_cache=kpe)
+
+    assert ret is inst.sentinel
+    assert len(inst.run_calls) == 1
+    called_q_nope, called_q_pe, called_ckv, called_kpe = inst.run_calls[0]
+    assert called_q_nope is q_nope
+    assert called_q_pe is q_pe
+    assert called_ckv is ckv
+    assert called_kpe is kpe
