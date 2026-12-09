@@ -225,6 +225,38 @@ def test_end_to_end(tmp_path: Path):
     assert len(trace_set.workloads["def1"]) == 2
 
 
+def test_keep_first_k_across_flushes(tmp_path: Path):
+    """Test keep_first_k writes at most k workloads when a runtime is flushed and restarted."""
+    definitions = {
+        "def1": Definition(
+            name="def1",
+            op_type="op",
+            axes={"n": AxisVar()},
+            inputs={"x": TensorSpec(shape=["n"], dtype="float32")},
+            outputs={"y": TensorSpec(shape=["n"], dtype="float32")},
+            reference="def run(x, y):\n    return x\n",
+        )
+    }
+    trace_set = TraceSet(root=tmp_path, definitions=definitions)
+    config = TracingConfig(
+        input_dump_policy=[], filter_policy="keep_first_k", filter_policy_kwargs={"k": 2}
+    )
+    runtime = TracingRuntime(trace_set, config)
+
+    # First session fills the budget; stop() flushes it to disk
+    with runtime:
+        for n in (10, 20, 30):
+            runtime.collect("def1", args=(torch.zeros(n),), kwargs={})
+
+    # Reactivating the same runtime must not collect another k entries
+    with runtime:
+        for n in (40, 50, 60):
+            runtime.collect("def1", args=(torch.zeros(n),), kwargs={})
+
+    trace_set = TraceSet.from_path(tmp_path)
+    assert [t.workload.axes["n"] for t in trace_set.workloads["def1"]] == [10, 20]
+
+
 def _signal_test_worker(tmp_path: str, ready_event: multiprocessing.Event):
     """Child process worker for signal cleanup test."""
     definitions = {
