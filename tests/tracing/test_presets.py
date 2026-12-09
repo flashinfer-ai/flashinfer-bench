@@ -80,6 +80,33 @@ def test_keep_first_k():
     assert [e.order for e in drained] == [0, 1, 2]
 
 
+def test_keep_first_k_across_drains():
+    """Test KeepFirstKPolicy keeps at most k entries in total across drains."""
+    policy = KeepFirstKPolicy(k=2)
+    policy.submit(WorkloadEntry(def_name="test", axes={}, inputs_to_dump={}, order=0))
+    assert [e.order for e in policy.drain()] == [0]
+
+    for i in range(1, 5):
+        policy.submit(WorkloadEntry(def_name="test", axes={}, inputs_to_dump={}, order=i))
+    assert [e.order for e in policy.drain()] == [1]
+    assert policy.drain() == []
+
+    # reset() starts a new session with a fresh count
+    policy.reset()
+    for i in range(5, 8):
+        policy.submit(WorkloadEntry(def_name="test", axes={}, inputs_to_dump={}, order=i))
+    assert [e.order for e in policy.drain()] == [5, 6]
+
+
+def test_keep_first_across_drains():
+    """Test KeepFirstPolicy keeps only one entry even after a drain."""
+    policy = KeepFirstPolicy()
+    policy.submit(WorkloadEntry(def_name="test", axes={}, inputs_to_dump={}, order=0))
+    assert len(policy.drain()) == 1
+    policy.submit(WorkloadEntry(def_name="test", axes={}, inputs_to_dump={}, order=1))
+    assert policy.drain() == []
+
+
 def test_keep_first_k_invalid():
     """Test KeepFirstKPolicy rejects invalid k."""
     with pytest.raises(ValueError, match="k must be > 0"):

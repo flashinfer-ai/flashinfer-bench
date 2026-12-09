@@ -88,21 +88,28 @@ class KeepFirstKPolicy:
         if k <= 0:
             raise ValueError("k must be > 0")
         self.k = k
+        self.num_accepted = 0
         self.entries: List[WorkloadEntry] = []
 
     def submit(self, entry: WorkloadEntry) -> None:
-        """Accept entries until k entries are collected."""
-        if len(self.entries) < self.k:
+        """Accept entries until k entries are collected.
+
+        The count is kept apart from the buffer so that entries already drained by
+        an earlier flush still count toward k.
+        """
+        if self.num_accepted < self.k:
+            self.num_accepted += 1
             self.entries.append(entry)
 
     def drain(self) -> List[WorkloadEntry]:
-        """Return the first k entries."""
+        """Return the entries accepted since the last drain."""
         result = self.entries
         self.entries = []
         return result
 
     def reset(self) -> None:
-        """Clear all buffered entries."""
+        """Clear the accepted count and buffered entries."""
+        self.num_accepted = 0
         self.entries.clear()
 
 
