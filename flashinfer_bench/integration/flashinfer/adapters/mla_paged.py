@@ -154,7 +154,7 @@ class MLAPagedAdapter:
                     )
 
                 if is_decode:
-                    kwargs: Dict[str, Any] = {
+                    rk: Dict[str, Any] = {
                         "q_nope": q_nope,
                         "q_pe": q_pe,
                         "ckv_cache": ckv_cache,
@@ -164,7 +164,7 @@ class MLAPagedAdapter:
                         "sm_scale": sm_scale,
                     }
                 else:
-                    kwargs = {
+                    rk = {
                         "q_nope": q_nope,
                         "q_pe": q_pe,
                         "ckv_cache": ckv_cache,
@@ -178,7 +178,7 @@ class MLAPagedAdapter:
                 def _fallback(**_rk):
                     return orig(inst, *args, **kwargs)
 
-                ret = apply(def_name, kwargs=kwargs, fallback=_fallback)
+                ret = apply(def_name, kwargs=rk, fallback=_fallback)
 
                 output = None
                 lse = None

@@ -383,6 +383,64 @@ def test_dispatch_logic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         )
 
 
+def test_dispatch_dtype_mismatch_uses_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Inputs whose dtype differs from the definition must not reach its solutions."""
+    monkeypatch.setenv("FIB_CACHE_PATH", str(tmp_path / "cache"))
+    (tmp_path / "cache").mkdir()
+
+    _, trace_set = make_traces()  # definition "add" declares float32 inputs
+    runtime = ApplyRuntime(trace_set, ApplyConfigRegistry(default=ApplyConfig(aot_ratio=1.0)))
+
+    # Same axes as the M=2 hit, but float16 inputs -> fallback, not "fast"
+    out = runtime.dispatch(
+        "add",
+        args=(torch.zeros(2, 2, dtype=torch.float16), torch.zeros(2, 2, dtype=torch.float16)),
+        kwargs={},
+        fallback=lambda *_: "fallback",
+    )
+    assert out == "fallback"
+
+    # A single mismatched input is enough, also when passed as a kwarg
+    out = runtime.dispatch(
+        "add",
+        args=(torch.zeros(2, 2),),
+        kwargs={"Y": torch.zeros(2, 2, dtype=torch.bfloat16)},
+        fallback=lambda *args, **kwargs: ("fallback", set(kwargs)),
+    )
+    assert out == ("fallback", {"Y"})
+
+    # The mismatch also bypasses on_miss_policy="use_def_best"
+    best_runtime = ApplyRuntime(
+        trace_set,
+        ApplyConfigRegistry(default=ApplyConfig(on_miss_policy="use_def_best", aot_ratio=0.0)),
+    )
+    out = best_runtime.dispatch(
+        "add",
+        args=(torch.zeros(2, 2, dtype=torch.float64), torch.zeros(2, 2, dtype=torch.float64)),
+        kwargs={},
+        fallback=lambda *_: "fallback",
+    )
+    assert out == "fallback"
+
+    # Mismatch without fallback -> error
+    with pytest.raises(RuntimeError, match="dtypes"):
+        runtime.dispatch(
+            "add",
+            args=(torch.zeros(2, 2, dtype=torch.float16), torch.zeros(2, 2, dtype=torch.float16)),
+            kwargs={},
+            fallback=None,
+        )
+
+    # Matching dtypes still dispatch
+    out = runtime.dispatch(
+        "add",
+        args=(torch.zeros(2, 2), torch.zeros(2, 2)),
+        kwargs={},
+        fallback=lambda *_: "fallback",
+    )
+    assert out == "fast"
+
+
 def test_dispatch_modes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Test dispatch with VR/DPS modes and args/kwargs combinations."""
     monkeypatch.setenv("FIB_CACHE_PATH", str(tmp_path / "cache"))

@@ -11,8 +11,10 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable, ClassVar, Dict, List, Optional, Tuple, Union
 
+import torch
+
 from flashinfer_bench.compile import BuilderRegistry
-from flashinfer_bench.data import TraceSet
+from flashinfer_bench.data import Definition, TraceSet
 from flashinfer_bench.env import get_fib_dataset_path, get_fib_enable_apply
 
 from .config import ApplyConfig, ApplyConfigRegistry
@@ -187,6 +189,16 @@ class ApplyRuntime:
         # Extract only inputs for key building
         input_args = merged_args[:num_inputs]
 
+        # The apply key only covers axes, so a tensor whose dtype differs from the definition
+        # would otherwise be routed to a solution built for another dtype (e.g. bf16 inputs
+        # reaching an fp16 GEMM solution). Treat that as a miss and use the fallback.
+        if _has_dtype_mismatch(definition, input_args):
+            if fallback is None:
+                raise RuntimeError(
+                    f"Input dtypes do not match definition '{def_name}' and no fallback provided"
+                )
+            return fallback(*args, **kwargs)
+
         # Build key from input arguments
         builder = self._key_builders.get(definition.name)
         if builder is None:
@@ -261,3 +273,11 @@ class ApplyRuntime:
     def __exit__(self, exc_type, exc, tb) -> bool:
         self.stop()
         return False
+
+
+def _has_dtype_mismatch(definition: Definition, input_args: Tuple[Any, ...]) -> bool:
+    """Return True if any tensor input has a dtype other than the one its definition declares."""
+    for arg, expected in zip(input_args, definition.torch_input_dtypes):
+        if isinstance(arg, torch.Tensor) and arg.dtype != expected:
+            return True
+    return False
