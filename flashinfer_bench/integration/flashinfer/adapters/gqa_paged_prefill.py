@@ -16,7 +16,17 @@ from flashinfer_bench.integration.patch_manager import PatchSpec
 from flashinfer_bench.integration.utils import ArgBinder, ContextStore
 
 
-def _def_name_resolver(q, k_cache, v_cache, qo_indptr, kv_indptr, kv_indices, sm_scale, page_size):
+def _def_name_resolver(
+    q,
+    k_cache,
+    v_cache,
+    qo_indptr,
+    kv_indptr,
+    kv_indices,
+    sm_scale,
+    page_size,
+    kv_last_page_len=None,
+):
     return (
         f"gqa_paged_prefill_causal_h{q.shape[1]}_kv{k_cache.shape[2]}_d{q.shape[2]}_ps{page_size}"
     )
@@ -58,6 +68,7 @@ class GQAPagedPrefillAdapter:
                 ctx["qo_indptr"] = bound["qo_indptr"]
                 ctx["kv_indptr"] = bound["paged_kv_indptr"]
                 ctx["kv_indices"] = bound["paged_kv_indices"]
+                ctx["kv_last_page_len"] = bound.get("paged_kv_last_page_len", None)
                 ctx["num_qo_heads"] = int(bound["num_qo_heads"])
                 ctx["num_kv_heads"] = int(bound["num_kv_heads"])
                 ctx["head_dim"] = int(bound["head_dim_qk"])
@@ -123,6 +134,13 @@ class GQAPagedPrefillAdapter:
                     "sm_scale": sm_scale,
                     "page_size": page_size,
                 }
+                if page_size > 1:
+                    # Multi-token pages are partially filled at the tail, so the
+                    # page_size > 1 definitions take kv_last_page_len as an input.
+                    kv_last_page_len = ctx.get("kv_last_page_len", None)
+                    if kv_last_page_len is None:
+                        return orig(inst, *args, **kwargs)
+                    rk["kv_last_page_len"] = kv_last_page_len
 
                 # Fallback
                 def _fallback(**_rk):

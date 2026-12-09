@@ -16,7 +16,9 @@ from flashinfer_bench.integration.patch_manager import PatchSpec
 from flashinfer_bench.integration.utils import ArgBinder, ContextStore
 
 
-def _def_name_resolver(q, k_cache, v_cache, kv_indptr, kv_indices, sm_scale, page_size):
+def _def_name_resolver(
+    q, k_cache, v_cache, kv_indptr, kv_indices, sm_scale, page_size, kv_last_page_len=None
+):
     return f"gqa_paged_decode_h{q.shape[1]}_kv{k_cache.shape[2]}_d{q.shape[2]}_ps{page_size}"
 
 
@@ -54,6 +56,7 @@ class GQAPagedDecodeAdapter:
 
                 ctx["kv_indptr"] = bound["indptr"]
                 ctx["kv_indices"] = bound["indices"]
+                ctx["kv_last_page_len"] = bound.get("last_page_len", None)
                 ctx["page_size"] = int(bound["page_size"])
                 ctx["num_qo_heads"] = int(bound["num_qo_heads"])
                 ctx["num_kv_heads"] = int(bound["num_kv_heads"])
@@ -115,6 +118,13 @@ class GQAPagedDecodeAdapter:
                     "sm_scale": sm_scale,
                     "page_size": page_size,
                 }
+                if page_size > 1:
+                    # Multi-token pages are partially filled at the tail, so the
+                    # page_size > 1 definitions take kv_last_page_len as an input.
+                    kv_last_page_len = ctx.get("kv_last_page_len", None)
+                    if kv_last_page_len is None:
+                        return orig(inst, *args, **kwargs)
+                    rk["kv_last_page_len"] = kv_last_page_len
 
                 def _fallback(**_rk):
                     return orig(inst, *args, **kwargs)
