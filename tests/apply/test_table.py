@@ -534,3 +534,168 @@ def test_apply_table_disjunction_hardware_pin_and_partial_pass(tmp_path, monkeyp
     assert table_cross.match_solution("add", key1) == "b200_only"
     assert table_cross.def_best["add"] == "b200_only"
     assert table_cross.digest != table_a100.digest
+
+
+def test_apply_table_def_best_selects_clean_solution_when_partial_wins_all_keys(tmp_path):
+    """Clean solution becomes def_best even if a partial-pass winner takes every key."""
+    from flashinfer_bench.data import (
+        Correctness,
+        Environment,
+        Evaluation,
+        EvaluationStatus,
+        Performance,
+        RandomInput,
+        Trace,
+        Workload,
+    )
+
+    definition = make_minimal_def()
+    sol_clean = make_python_solution("clean_slower")
+    sol_partial = make_python_solution("partial_fast")
+
+    w1 = Workload(axes={"M": 2}, inputs={"X": RandomInput(), "Y": RandomInput()}, uuid="w1")
+    w2 = Workload(axes={"M": 3}, inputs={"X": RandomInput(), "Y": RandomInput()}, uuid="w2")
+    w3 = Workload(axes={"M": 4}, inputs={"X": RandomInput(), "Y": RandomInput()}, uuid="w3")
+
+    def _ev(status: EvaluationStatus, abs_err: float, rel_err: float, speedup: float):
+        return Evaluation(
+            status=status,
+            log="log",
+            environment=Environment(hardware="NVIDIA A100-SXM4-40GB"),
+            timestamp="t",
+            correctness=Correctness(max_absolute_error=abs_err, max_relative_error=rel_err),
+            performance=(
+                Performance(
+                    latency_ms=1.0 / speedup, reference_latency_ms=1.0, speedup_factor=speedup
+                )
+                if status == EvaluationStatus.PASSED
+                else None
+            ),
+        )
+
+    traces = [
+        # partial_fast wins every passing key (w1, w2) but fails w3
+        Trace(
+            definition="add",
+            workload=w1,
+            solution="partial_fast",
+            evaluation=_ev(EvaluationStatus.PASSED, 1e-4, 1e-6, 5.0),
+        ),
+        Trace(
+            definition="add",
+            workload=w2,
+            solution="partial_fast",
+            evaluation=_ev(EvaluationStatus.PASSED, 1e-4, 1e-6, 5.0),
+        ),
+        Trace(
+            definition="add",
+            workload=w3,
+            solution="partial_fast",
+            evaluation=_ev(EvaluationStatus.INCORRECT_NUMERICAL, 1.0, 1.0, 0.0),
+        ),
+        # clean_slower passes w1 and w2 with lower speedup than partial_fast
+        Trace(
+            definition="add",
+            workload=w1,
+            solution="clean_slower",
+            evaluation=_ev(EvaluationStatus.PASSED, 1e-4, 1e-6, 2.0),
+        ),
+        Trace(
+            definition="add",
+            workload=w2,
+            solution="clean_slower",
+            evaluation=_ev(EvaluationStatus.PASSED, 1e-4, 1e-6, 2.0),
+        ),
+    ]
+
+    trace_set = TraceSet(
+        root=tmp_path,
+        definitions={"add": definition},
+        solutions={"add": [sol_clean, sol_partial]},
+        traces={"add": traces},
+    )
+
+    builder = ApplyKeyFactory.specialize(definition)
+    key1 = builder.build_from_args((FakeTensor((2, 2)), FakeTensor((2, 2))))
+    key2 = builder.build_from_args((FakeTensor((3, 2)), FakeTensor((3, 2))))
+
+    reg = ApplyConfigRegistry(
+        default=ApplyConfig(aot_ratio=0.0, target_hardware="NVIDIA A100-SXM4-40GB")
+    )
+    table = ApplyTable.load_or_build(trace_set, reg)
+    assert table.match_solution("add", key1) == "partial_fast"
+    assert table.match_solution("add", key2) == "partial_fast"
+    assert table.def_best["add"] == "clean_slower"
+
+
+def test_apply_table_cpu_only_matches_host_cpu_model_and_portable_cpu(tmp_path, monkeypatch):
+    """On CPU-only hosts, default filter accepts host CPU model and portable 'cpu' traces."""
+    import importlib
+
+    table_mod = importlib.import_module("flashinfer_bench.apply.table")
+    from flashinfer_bench.data import (
+        Correctness,
+        Environment,
+        Evaluation,
+        EvaluationStatus,
+        Performance,
+        RandomInput,
+        Trace,
+        Workload,
+    )
+
+    host_cpu = "Intel(R) Xeon(R) Gold 5318Y"
+    monkeypatch.setattr(table_mod.torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(table_mod, "hardware_from_device", lambda dev: host_cpu)
+
+    definition = make_minimal_def()
+    sol_host = make_python_solution("sol_host_cpu")
+    sol_portable = make_python_solution("sol_portable_cpu")
+    sol_b200 = make_python_solution("sol_b200")
+
+    w1 = Workload(axes={"M": 2}, inputs={"X": RandomInput(), "Y": RandomInput()}, uuid="w1")
+    w2 = Workload(axes={"M": 3}, inputs={"X": RandomInput(), "Y": RandomInput()}, uuid="w2")
+
+    def _ev(hw: str, speedup: float):
+        return Evaluation(
+            status=EvaluationStatus.PASSED,
+            log="log",
+            environment=Environment(hardware=hw),
+            timestamp="t",
+            correctness=Correctness(max_absolute_error=1e-4, max_relative_error=1e-6),
+            performance=Performance(
+                latency_ms=1.0 / speedup, reference_latency_ms=1.0, speedup_factor=speedup
+            ),
+        )
+
+    traces = [
+        Trace(
+            definition="add", workload=w1, solution="sol_host_cpu", evaluation=_ev(host_cpu, 2.0)
+        ),
+        Trace(
+            definition="add", workload=w2, solution="sol_portable_cpu", evaluation=_ev("cpu", 2.0)
+        ),
+        Trace(
+            definition="add", workload=w1, solution="sol_b200", evaluation=_ev("NVIDIA B200", 10.0)
+        ),
+        Trace(
+            definition="add", workload=w2, solution="sol_b200", evaluation=_ev("NVIDIA B200", 10.0)
+        ),
+    ]
+
+    trace_set = TraceSet(
+        root=tmp_path,
+        definitions={"add": definition},
+        solutions={"add": [sol_host, sol_portable, sol_b200]},
+        traces={"add": traces},
+    )
+
+    builder = ApplyKeyFactory.specialize(definition)
+    key1 = builder.build_from_args((FakeTensor((2, 2)), FakeTensor((2, 2))))
+    key2 = builder.build_from_args((FakeTensor((3, 2)), FakeTensor((3, 2))))
+
+    reg = ApplyConfigRegistry(default=ApplyConfig(aot_ratio=0.0))
+    table = ApplyTable.load_or_build(trace_set, reg)
+    assert table.match_solution("add", key1) == "sol_host_cpu"
+    assert table.match_solution("add", key2) == "sol_portable_cpu"
+    assert table.def_best["add"] != "sol_b200"

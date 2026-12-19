@@ -24,6 +24,7 @@ from flashinfer_bench.data import (
     TraceSet,
     Workload,
 )
+from flashinfer_bench.utils import hardware_from_device
 
 
 @pytest.mark.skipif(torch.cuda.device_count() == 0, reason="CUDA devices not available")
@@ -114,7 +115,9 @@ def test_ragged_prefill_adapter_substitution(tmp_path, monkeypatch):
         evaluation=Evaluation(
             status=EvaluationStatus.PASSED,
             log="/dev/null",
-            environment=Environment(hardware="gpu", libs={}),
+            environment=Environment(
+                hardware=hardware_from_device(f"cuda:{torch.cuda.current_device()}"), libs={}
+            ),
             timestamp="now",
             correctness=Correctness(max_relative_error=0.0, max_absolute_error=0.0),
             performance=Performance(latency_ms=1.0, reference_latency_ms=2.0, speedup_factor=2.0),

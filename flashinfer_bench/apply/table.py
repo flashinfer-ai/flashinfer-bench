@@ -22,10 +22,10 @@ from .key import ApplyKey, ApplyKeyFactory
 
 
 def _detect_live_hardware() -> str:
-    """Return the hardware name of the active CUDA device, or ``"cpu"``."""
+    """Return the hardware name of the active CUDA device, or the host CPU model."""
     if torch.cuda.is_available():
         return hardware_from_device(f"cuda:{torch.cuda.current_device()}")
-    return "cpu"
+    return hardware_from_device("cpu")
 
 
 def _resolve_hardware_filter(config: ApplyConfig) -> Tuple[Optional[str], bool]:
@@ -284,10 +284,29 @@ class ApplyTable:
                 if t.evaluation.status != EvaluationStatus.PASSED:
                     failed_solutions.add(t.solution)
 
-        # Count wins per solution eligible for def_best
+        # Count wins per solution eligible for def_best. When partial-pass
+        # solutions are excluded, rank clean solutions independently of per_key
+        # so a faster partial-pass winner cannot hide an eligible clean solution.
+        if allow_partial_pass or not failed_solutions:
+            ranking_traces = per_key.values()
+        else:
+            clean_per_key: Dict[ApplyKey, Trace] = {}
+            for t in traces:
+                if not t.solution or t.solution in failed_solutions:
+                    continue
+                key = builder.build_from_workload(t.workload)
+                prev = clean_per_key.get(key)
+                if (
+                    prev is None
+                    or t.evaluation.performance.speedup_factor
+                    > prev.evaluation.performance.speedup_factor
+                ):
+                    clean_per_key[key] = t
+            ranking_traces = clean_per_key.values()
+
         win_counts: Dict[str, int] = {}
-        for t in per_key.values():
-            if t.solution and t.solution not in failed_solutions:
+        for t in ranking_traces:
+            if t.solution:
                 win_counts[t.solution] = win_counts.get(t.solution, 0) + 1
 
         ranked = sorted(win_counts.items(), key=lambda kv: kv[1], reverse=True)
