@@ -62,8 +62,11 @@ class TraceSetSummary(BaseModelWithDocstrings):
     ``(author_name, score)``."""
 
 
+_HARDWARE_VARIANT_TOKENS = frozenset({"ti", "super", "ultra", "laptop", "mobile"})
+
+
 def _normalize_hardware(name: str) -> str:
-    return " ".join(name.strip().lower().replace("_", " ").split())
+    return " ".join(name.strip().lower().replace("_", " ").replace("-", " ").split())
 
 
 def _hardware_matches(
@@ -72,7 +75,24 @@ def _hardware_matches(
     norm_trace = _normalize_hardware(trace_hardware)
     if allow_cpu and norm_trace == "cpu":
         return True
-    return norm_trace == _normalize_hardware(target_hardware)
+    norm_target = _normalize_hardware(target_hardware)
+    if norm_trace == norm_target:
+        return True
+    trace_tokens = norm_trace.split()
+    target_tokens = norm_target.split()
+    short, long_ = (
+        (trace_tokens, target_tokens)
+        if len(trace_tokens) <= len(target_tokens)
+        else (target_tokens, trace_tokens)
+    )
+    if (
+        len(short) >= 2
+        and any(ch.isdigit() for ch in short[-1])
+        and long_[: len(short)] == short
+        and long_[len(short)] not in _HARDWARE_VARIANT_TOKENS
+    ):
+        return True
+    return False
 
 
 @dataclass

@@ -536,7 +536,9 @@ def test_apply_table_disjunction_hardware_pin_and_partial_pass(tmp_path, monkeyp
     assert table_cross.digest != table_a100.digest
 
 
-def test_apply_table_def_best_selects_clean_solution_when_partial_wins_all_keys(tmp_path):
+def test_apply_table_def_best_selects_clean_solution_when_partial_wins_all_keys(
+    tmp_path, tmp_cache_dir
+):
     """Clean solution becomes def_best even if a partial-pass winner takes every key."""
     from flashinfer_bench.data import (
         Correctness,
@@ -628,7 +630,9 @@ def test_apply_table_def_best_selects_clean_solution_when_partial_wins_all_keys(
     assert table.def_best["add"] == "clean_slower"
 
 
-def test_apply_table_cpu_only_matches_host_cpu_model_and_portable_cpu(tmp_path, monkeypatch):
+def test_apply_table_cpu_only_matches_host_cpu_model_and_portable_cpu(
+    tmp_path, tmp_cache_dir, monkeypatch
+):
     """On CPU-only hosts, default filter accepts host CPU model and portable 'cpu' traces."""
     import importlib
 
@@ -699,3 +703,60 @@ def test_apply_table_cpu_only_matches_host_cpu_model_and_portable_cpu(tmp_path, 
     assert table.match_solution("add", key1) == "sol_host_cpu"
     assert table.match_solution("add", key2) == "sol_portable_cpu"
     assert table.def_best["add"] != "sol_b200"
+
+
+def test_apply_table_matches_published_short_hardware_label(tmp_path, tmp_cache_dir, monkeypatch):
+    """Default CUDA hardware pinning accepts published short labels like NVIDIA_H100."""
+    import importlib
+
+    table_mod = importlib.import_module("flashinfer_bench.apply.table")
+    monkeypatch.setattr(table_mod.torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(table_mod.torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(table_mod, "hardware_from_device", lambda dev: "NVIDIA H100 80GB HBM3")
+
+    definition = make_minimal_def()
+    sol_h100 = make_python_solution("sol_h100")
+    sol_b200 = make_python_solution("sol_b200")
+    w1 = Workload(axes={"M": 2}, inputs={"X": RandomInput(), "Y": RandomInput()}, uuid="w1")
+
+    def _ev(hw: str, speedup: float) -> Evaluation:
+        return Evaluation(
+            status=EvaluationStatus.PASSED,
+            log="log",
+            environment=Environment(hardware=hw),
+            timestamp="t",
+            correctness=Correctness(max_absolute_error=1e-4, max_relative_error=1e-6),
+            performance=Performance(
+                latency_ms=1.0 / speedup, reference_latency_ms=1.0, speedup_factor=speedup
+            ),
+        )
+
+    trace_set = TraceSet(
+        root=tmp_path,
+        definitions={"add": definition},
+        solutions={"add": [sol_h100, sol_b200]},
+        traces={
+            "add": [
+                Trace(
+                    definition="add",
+                    workload=w1,
+                    solution="sol_h100",
+                    evaluation=_ev("NVIDIA_H100", 2.0),
+                ),
+                Trace(
+                    definition="add",
+                    workload=w1,
+                    solution="sol_b200",
+                    evaluation=_ev("NVIDIA_B200", 10.0),
+                ),
+            ]
+        },
+    )
+
+    builder = ApplyKeyFactory.specialize(definition)
+    key1 = builder.build_from_args((FakeTensor((2, 2)), FakeTensor((2, 2))))
+
+    reg = ApplyConfigRegistry(default=ApplyConfig(aot_ratio=0.0))
+    table = ApplyTable.load_or_build(trace_set, reg)
+    assert table.match_solution("add", key1) == "sol_h100"
+    assert table.def_best["add"] == "sol_h100"

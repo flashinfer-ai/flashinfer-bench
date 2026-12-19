@@ -670,3 +670,85 @@ def test_filter_traces_disjunction_and_hardware_filter():
 
     best = ts.get_best_trace("attn", max_abs_error=1e-2, max_rel_error=1e-5)
     assert best is not None and best.solution == "s_b200"
+
+
+def test_hardware_matches_published_short_labels_and_guards():
+    """Published short hardware labels match full CUDA names without false positives."""
+    from flashinfer_bench.data.trace_set import _hardware_matches
+
+    # Positive matches (including reversed argument order)
+    assert _hardware_matches("NVIDIA_H100", "NVIDIA H100 80GB HBM3")
+    assert _hardware_matches("NVIDIA H100 80GB HBM3", "NVIDIA_H100")
+    assert _hardware_matches("NVIDIA_A100", "NVIDIA A100-SXM4-40GB")
+    assert _hardware_matches("NVIDIA_B200", "NVIDIA B200")
+
+    # Negative guards
+    assert not _hardware_matches("NVIDIA_A10", "NVIDIA A100-SXM4-40GB")
+    assert not _hardware_matches("NVIDIA A10", "NVIDIA A10G")
+    assert not _hardware_matches("NVIDIA", "NVIDIA H100 80GB HBM3")
+    assert not _hardware_matches("NVIDIA GeForce", "NVIDIA GeForce RTX 4090")
+    assert not _hardware_matches("NVIDIA GeForce RTX 4090", "NVIDIA GeForce RTX 4090 Ti")
+    assert not _hardware_matches("NVIDIA GeForce RTX 4090", "NVIDIA GeForce RTX 4090 Laptop GPU")
+    assert not _hardware_matches("NVIDIA A100-SXM4-40GB", "NVIDIA A100-SXM4-80GB")
+    assert not _hardware_matches("NVIDIA_B200", "NVIDIA A100-SXM4-40GB")
+    assert not _hardware_matches("", "NVIDIA H100")
+
+    # End-to-end filter_traces keeps NVIDIA_H100 and excludes NVIDIA_B200
+    d = Definition(
+        name="attn",
+        op_type="op",
+        axes={"M": AxisVar()},
+        inputs={"X": TensorSpec(shape=["M"], dtype="float16")},
+        outputs={"Y": TensorSpec(shape=["M"], dtype="float16")},
+        reference="def run(X):\n    return X\n",
+    )
+    w = Workload(axes={"M": 16}, inputs={"X": RandomInput()}, uuid="w_h100")
+
+    def _sol(name: str) -> Solution:
+        return Solution(
+            name=name,
+            definition="attn",
+            author="tester",
+            spec=BuildSpec(
+                language=SupportedLanguages.PYTHON,
+                target_hardware=["cuda"],
+                entry_point="main.py::run",
+                destination_passing_style=False,
+            ),
+            sources=[SourceFile(path="main.py", content="def run(X):\n    return X\n")],
+        )
+
+    def _ev(hw: str, speedup: float) -> Evaluation:
+        return Evaluation(
+            status=EvaluationStatus.PASSED,
+            log="",
+            environment=Environment(hardware=hw),
+            timestamp="t",
+            correctness=Correctness(max_absolute_error=1e-4, max_relative_error=1e-6),
+            performance=Performance(
+                latency_ms=1.0 / speedup, reference_latency_ms=1.0, speedup_factor=speedup
+            ),
+        )
+
+    ts = TraceSet(
+        definitions={"attn": d},
+        solutions={"attn": [_sol("s_h100"), _sol("s_b200")]},
+        traces={
+            "attn": [
+                Trace(
+                    definition="attn",
+                    workload=w,
+                    solution="s_h100",
+                    evaluation=_ev("NVIDIA_H100", 2.0),
+                ),
+                Trace(
+                    definition="attn",
+                    workload=w,
+                    solution="s_b200",
+                    evaluation=_ev("NVIDIA_B200", 4.0),
+                ),
+            ]
+        },
+    )
+    filtered = ts.filter_traces("attn", atol=1e-2, rtol=1e-5, hardware="NVIDIA H100 80GB HBM3")
+    assert [t.solution for t in filtered] == ["s_h100"]
