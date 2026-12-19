@@ -21,6 +21,12 @@ class ApplyConfig(BaseModel):
     """The ratio of the top solutions to AOT build for each definition."""
     on_miss_policy: Literal["fallback_only", "use_def_best"] = "fallback_only"
     """The policy when a runtime ApplyKey misses the table."""
+    target_hardware: Optional[str] = Field(default=None)
+    """Explicit target hardware name to filter traces by. None resolves the live device."""
+    allow_cross_hardware: bool = Field(default=False)
+    """If True, allow promoting traces recorded on different GPU hardware."""
+    allow_partial_pass: bool = Field(default=False)
+    """If True, allow solutions with failed workloads on the target hardware to become def_best."""
 
 
 class ApplyConfigRegistry(BaseModel):

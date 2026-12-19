@@ -9,12 +9,32 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from flashinfer_bench.compile import BuilderRegistry
-from flashinfer_bench.data import Trace, TraceSet
-from flashinfer_bench.env import get_fib_cache_path
+import torch
 
-from .config import ApplyConfigRegistry
+from flashinfer_bench.compile import BuilderRegistry
+from flashinfer_bench.data import EvaluationStatus, Trace, TraceSet
+from flashinfer_bench.data.trace_set import _hardware_matches
+from flashinfer_bench.env import get_fib_cache_path
+from flashinfer_bench.utils import hardware_from_device
+
+from .config import ApplyConfig, ApplyConfigRegistry
 from .key import ApplyKey, ApplyKeyFactory
+
+
+def _detect_live_hardware() -> str:
+    """Return the hardware name of the active CUDA device, or ``"cpu"``."""
+    if torch.cuda.is_available():
+        return hardware_from_device(f"cuda:{torch.cuda.current_device()}")
+    return "cpu"
+
+
+def _resolve_hardware_filter(config: ApplyConfig) -> Tuple[Optional[str], bool]:
+    """Resolve ``(target_hardware, allow_cpu)`` for an ``ApplyConfig``."""
+    if config.allow_cross_hardware:
+        return None, True
+    if config.target_hardware is not None:
+        return config.target_hardware, False
+    return _detect_live_hardware(), True
 
 
 def _apply_table_dir() -> Path:
@@ -169,7 +189,16 @@ class ApplyTable:
             config = config_registry.get(def_name)
             if config is None:
                 continue
-            per_key, ranked = cls._sweep_def(trace_set, def_name, config.max_atol, config.max_rtol)
+            target_hw, allow_cpu = _resolve_hardware_filter(config)
+            per_key, ranked = cls._sweep_def(
+                trace_set,
+                def_name,
+                config.max_atol,
+                config.max_rtol,
+                target_hardware=target_hw,
+                allow_cpu=allow_cpu,
+                allow_partial_pass=config.allow_partial_pass,
+            )
 
             # Build index
             for key, t in per_key.items():
@@ -186,7 +215,15 @@ class ApplyTable:
 
     @classmethod
     def _sweep_def(
-        cls, trace_set: TraceSet, def_name: str, max_atol: float, max_rtol: float
+        cls,
+        trace_set: TraceSet,
+        def_name: str,
+        max_atol: float,
+        max_rtol: float,
+        *,
+        target_hardware: Optional[str] = None,
+        allow_cpu: bool = True,
+        allow_partial_pass: bool = False,
     ) -> Tuple[Dict[ApplyKey, Trace], List[Tuple[str, int]]]:
         """Sweep through traces for a definition to find optimal solutions per key.
 
@@ -203,6 +240,13 @@ class ApplyTable:
             Maximum absolute error tolerance for filtering traces.
         max_rtol : float
             Maximum relative error tolerance for filtering traces.
+        target_hardware : Optional[str], optional
+            Hardware name to filter traces by. ``None`` disables hardware filtering.
+        allow_cpu : bool, optional
+            Whether portable ``"cpu"`` traces match when ``target_hardware`` is set.
+        allow_partial_pass : bool, optional
+            If False, solutions with any non-PASSED trace for ``def_name`` on the
+            selected hardware are excluded from ``def_best`` ranking.
 
         Returns
         -------
@@ -211,7 +255,9 @@ class ApplyTable:
             - Dictionary mapping keys to best traces
             - List of (solution_name, win_count) pairs sorted by wins
         """
-        traces = trace_set.filter_traces(def_name, max_atol, max_rtol)
+        traces = trace_set.filter_traces(
+            def_name, max_atol, max_rtol, hardware=target_hardware, allow_cpu=allow_cpu
+        )
         builder = ApplyKeyFactory.specialize(trace_set.definitions[def_name])
 
         # Pick the trace with the highest speedup_factor for each key
@@ -226,10 +272,22 @@ class ApplyTable:
             ):
                 per_key[key] = t
 
-        # Count wins per solution
+        failed_solutions: set[str] = set()
+        if not allow_partial_pass:
+            for t in trace_set.traces.get(def_name, []):
+                if not t.solution or not t.evaluation:
+                    continue
+                if target_hardware is not None and not _hardware_matches(
+                    t.evaluation.environment.hardware, target_hardware, allow_cpu=allow_cpu
+                ):
+                    continue
+                if t.evaluation.status != EvaluationStatus.PASSED:
+                    failed_solutions.add(t.solution)
+
+        # Count wins per solution eligible for def_best
         win_counts: Dict[str, int] = {}
         for t in per_key.values():
-            if t.solution:
+            if t.solution and t.solution not in failed_solutions:
                 win_counts[t.solution] = win_counts.get(t.solution, 0) + 1
 
         ranked = sorted(win_counts.items(), key=lambda kv: kv[1], reverse=True)
@@ -332,17 +390,30 @@ class ApplyTable:
                 ev = trace.get("evaluation") or {}
                 perf = ev.get("performance") or {}
                 corr = ev.get("correctness") or {}
+                env = ev.get("environment") or {}
                 kept_traces.append(
                     {
                         "definition": trace["definition"],
                         "solution": trace.get("solution", ""),
                         "axes": sorted((trace["workload"] or {}).get("axes", {}).items()),
                         "status": ev.get("status"),
+                        "hardware": env.get("hardware"),
                         "max_abs_error": corr.get("max_absolute_error"),
                         "max_rel_error": corr.get("max_relative_error"),
                         "speedup": perf.get("speedup_factor"),
                     }
                 )
+
+        def _cfg_digest_entry(cfg: ApplyConfig) -> Dict[str, Any]:
+            target_hw, allow_cpu = _resolve_hardware_filter(cfg)
+            return {
+                "max_atol": cfg.max_atol,
+                "max_rtol": cfg.max_rtol,
+                "target_hardware": target_hw,
+                "allow_cpu": allow_cpu,
+                "allow_cross_hardware": cfg.allow_cross_hardware,
+                "allow_partial_pass": cfg.allow_partial_pass,
+            }
 
         # Build per-definition config dict for digest
         default_cfg = config_registry.default
@@ -350,15 +421,11 @@ class ApplyTable:
         for def_name in trace_set_dict["definitions"]:
             cfg = config_registry.per_definition.get(def_name)
             if cfg is not None:
-                per_def_cfg_dict[def_name] = {"max_atol": cfg.max_atol, "max_rtol": cfg.max_rtol}
+                per_def_cfg_dict[def_name] = _cfg_digest_entry(cfg)
 
         payload = {
             "cfg": {
-                "default": (
-                    {"max_atol": default_cfg.max_atol, "max_rtol": default_cfg.max_rtol}
-                    if default_cfg
-                    else None
-                ),
+                "default": _cfg_digest_entry(default_cfg) if default_cfg else None,
                 "per_def": per_def_cfg_dict,
             },
             "definitions": trace_set_dict["definitions"],
