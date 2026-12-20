@@ -62,7 +62,9 @@ class TraceSetSummary(BaseModelWithDocstrings):
     ``(author_name, score)``."""
 
 
-_HARDWARE_VARIANT_TOKENS = frozenset({"ti", "super", "ultra", "laptop", "mobile"})
+_HARDWARE_VARIANT_TOKENS = frozenset(
+    {"ti", "super", "ultra", "laptop", "mobile", "d", "nvl", "ada"}
+)
 
 
 def _normalize_hardware(name: str) -> str:
@@ -89,7 +91,7 @@ def _hardware_matches(
         len(short) >= 2
         and any(ch.isdigit() for ch in short[-1])
         and long_[: len(short)] == short
-        and long_[len(short)] not in _HARDWARE_VARIANT_TOKENS
+        and not _HARDWARE_VARIANT_TOKENS.intersection(long_[len(short) :])
     ):
         return True
     return False
