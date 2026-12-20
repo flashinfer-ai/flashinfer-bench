@@ -23,6 +23,7 @@ from flashinfer_bench.data import (
     TraceSet,
     Workload,
 )
+from flashinfer_bench.utils import hardware_from_device
 
 
 @pytest.mark.skipif(torch.cuda.device_count() == 0, reason="CUDA devices not available")
@@ -158,7 +159,10 @@ def test_mla_paged_decode_apply_substitution_ps1(tmp_path, monkeypatch):
                     evaluation=Evaluation(
                         status=EvaluationStatus.PASSED,
                         log="/dev/null",
-                        environment=Environment(hardware="gpu", libs={}),
+                        environment=Environment(
+                            hardware=hardware_from_device(f"cuda:{torch.cuda.current_device()}"),
+                            libs={},
+                        ),
                         timestamp="now",
                         correctness=Correctness(max_relative_error=0.0, max_absolute_error=0.0),
                         performance=Performance(
@@ -318,7 +322,10 @@ def test_mla_paged_prefill_apply_substitution(tmp_path, monkeypatch):
                     evaluation=Evaluation(
                         status=EvaluationStatus.PASSED,
                         log="/dev/null",
-                        environment=Environment(hardware="gpu", libs={}),
+                        environment=Environment(
+                            hardware=hardware_from_device(f"cuda:{torch.cuda.current_device()}"),
+                            libs={},
+                        ),
                         timestamp="now",
                         correctness=Correctness(max_relative_error=0.0, max_absolute_error=0.0),
                         performance=Performance(
@@ -475,7 +482,10 @@ def test_mla_paged_decode_apply_substitution_ps64(tmp_path, monkeypatch):
                     evaluation=Evaluation(
                         status=EvaluationStatus.PASSED,
                         log="/dev/null",
-                        environment=Environment(hardware="gpu", libs={}),
+                        environment=Environment(
+                            hardware=hardware_from_device(f"cuda:{torch.cuda.current_device()}"),
+                            libs={},
+                        ),
                         timestamp="now",
                         correctness=Correctness(max_relative_error=0.0, max_absolute_error=0.0),
                         performance=Performance(
@@ -638,7 +648,10 @@ def test_mla_paged_prefill_apply_substitution_ps64(tmp_path, monkeypatch):
                     evaluation=Evaluation(
                         status=EvaluationStatus.PASSED,
                         log="/dev/null",
-                        environment=Environment(hardware="gpu", libs={}),
+                        environment=Environment(
+                            hardware=hardware_from_device(f"cuda:{torch.cuda.current_device()}"),
+                            libs={},
+                        ),
                         timestamp="now",
                         correctness=Correctness(max_relative_error=0.0, max_absolute_error=0.0),
                         performance=Performance(

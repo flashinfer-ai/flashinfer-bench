@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import shutil
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -59,6 +60,41 @@ class TraceSetSummary(BaseModelWithDocstrings):
     rankings: List[Tuple[str, SpeedupMetrics]]
     """Author rankings sorted by ``avg_speedup`` descending. Each entry is
     ``(author_name, score)``."""
+
+
+_HARDWARE_VARIANT_TOKENS = frozenset(
+    {"ti", "super", "ultra", "laptop", "mobile", "d", "nvl", "ada"}
+)
+
+
+def _normalize_hardware(name: str) -> str:
+    return " ".join(name.strip().lower().replace("_", " ").replace("-", " ").split())
+
+
+def _hardware_matches(
+    trace_hardware: str, target_hardware: str, *, allow_cpu: bool = False
+) -> bool:
+    norm_trace = _normalize_hardware(trace_hardware)
+    if allow_cpu and norm_trace == "cpu":
+        return True
+    norm_target = _normalize_hardware(target_hardware)
+    if norm_trace == norm_target:
+        return True
+    trace_tokens = norm_trace.split()
+    target_tokens = norm_target.split()
+    short, long_ = (
+        (trace_tokens, target_tokens)
+        if len(trace_tokens) <= len(target_tokens)
+        else (target_tokens, trace_tokens)
+    )
+    if (
+        len(short) >= 2
+        and any(ch.isdigit() for ch in short[-1])
+        and long_[: len(short)] == short
+        and not _HARDWARE_VARIANT_TOKENS.intersection(long_[len(short) :])
+    ):
+        return True
+    return False
 
 
 @dataclass
@@ -252,12 +288,20 @@ class TraceSet:
         """
         return self._solution_by_name.get(name)
 
-    def filter_traces(self, def_name: str, atol: float = 1e-2, rtol: float = 1e-2) -> List[Trace]:
-        """Filter traces for a definition based on error bounds.
+    def filter_traces(
+        self,
+        def_name: str,
+        atol: float = 1e-2,
+        rtol: float = 1e-2,
+        *,
+        hardware: Optional[str] = None,
+        allow_cpu: bool = False,
+    ) -> List[Trace]:
+        """Filter traces for a definition based on error bounds and optional hardware.
 
-        Returns only successful traces that meet the specified absolute and relative
-        error tolerance criteria. This is useful for finding high-quality implementations
-        that produce numerically accurate results.
+        Returns only successful traces with finite error statistics that satisfy
+        ``max_absolute_error <= atol or max_relative_error <= rtol`` (matching the
+        elementwise disjunction used by ``DefaultEvaluator``).
 
         Parameters
         ----------
@@ -267,11 +311,15 @@ class TraceSet:
             Maximum absolute error tolerance, by default 1e-2.
         rtol : float, optional
             Maximum relative error tolerance, by default 1e-2.
+        hardware : Optional[str], optional
+            If provided, keep only traces recorded on matching hardware.
+        allow_cpu : bool, optional
+            When ``hardware`` is set, whether portable ``"cpu"`` traces also match.
 
         Returns
         -------
         List[Trace]
-            List of traces that passed evaluation and meet error criteria.
+            List of traces that passed evaluation and meet error/hardware criteria.
             Empty list if no traces match the criteria.
         """
         return [
@@ -280,8 +328,18 @@ class TraceSet:
             if t.evaluation
             and t.evaluation.status == EvaluationStatus.PASSED
             and t.evaluation.correctness
-            and t.evaluation.correctness.max_absolute_error <= atol
-            and t.evaluation.correctness.max_relative_error <= rtol
+            and math.isfinite(t.evaluation.correctness.max_absolute_error)
+            and math.isfinite(t.evaluation.correctness.max_relative_error)
+            and (
+                t.evaluation.correctness.max_absolute_error <= atol
+                or t.evaluation.correctness.max_relative_error <= rtol
+            )
+            and (
+                hardware is None
+                or _hardware_matches(
+                    t.evaluation.environment.hardware, hardware, allow_cpu=allow_cpu
+                )
+            )
         ]
 
     def get_best_trace(
@@ -331,12 +389,17 @@ class TraceSet:
             t for t in candidates if t.evaluation and t.evaluation.status == EvaluationStatus.PASSED
         ]
 
-        # Filter by error bounds
+        # Filter by error bounds (finite disjunction matching DefaultEvaluator)
         candidates = [
             t
             for t in candidates
-            if t.evaluation.correctness.max_absolute_error <= max_abs_error
-            and t.evaluation.correctness.max_relative_error <= max_rel_error
+            if t.evaluation.correctness
+            and math.isfinite(t.evaluation.correctness.max_absolute_error)
+            and math.isfinite(t.evaluation.correctness.max_relative_error)
+            and (
+                t.evaluation.correctness.max_absolute_error <= max_abs_error
+                or t.evaluation.correctness.max_relative_error <= max_rel_error
+            )
         ]
 
         # Return the one with best speedup
