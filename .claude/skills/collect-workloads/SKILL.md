@@ -13,16 +13,60 @@ Collect real-world workloads by running SGLang inference with FlashInfer Level 1
 
 | Script | Purpose |
 |--------|---------|
-| `scripts/collect_workloads.py` | Primary entry point: runs SGLang inference + sanitizes dumps |
-| `scripts/sanitize_dumps.py` | Converts FlashInfer Level 10 dump dirs → JSONL + safetensors; called automatically by `collect_workloads.py`, or run manually to re-sanitize |
+| `scripts/collect_stream.py` | **Preferred** end-to-end streaming script: per-batch-size inference → sanitize → incremental HF push → eval → trace upload |
+| `scripts/collect_workloads.py` | Older entry point: runs SGLang inference + sanitizes dumps (collects all batch sizes then pushes once) |
+| `scripts/sanitize_dumps.py` | Converts FlashInfer Level 10 dump dirs → JSONL + safetensors; supports `--max-new-workloads N` for streaming mode |
+
+### Streaming collection (preferred)
 
 ```bash
-python scripts/collect_workloads.py sglang \
-  --model-path /path/to/model \
-  --definitions gqa_paged_decode_h32_kv8_d128_ps1 \
-  --flashinfer-trace-dir tmp/flashinfer-trace \
-  --replace
+# Must run under gpu-lock so CUDA_VISIBLE_DEVICES is set
+tools/gpu-lock --gpus 8 --exec-timeout 10800 -- \
+  python3 scripts/collect_stream.py \
+    --def-name  gqa_paged_decode_h5_kv1_d128_ps64 \
+    --model-key llama-4-scout-ps64 \
+    --model-path /path/to/model \
+    --batch-sizes 64 128 \
+    --pr-num 263 \
+    [--peer-node-addr nvl72089-T16] \
+    [--trace-dir tmp/flashinfer-trace]
+
+# Ragged prefill — add disable-radix-cache + disable-piecewise-cuda-graph
+tools/gpu-lock --gpus 8 --exec-timeout 10800 -- \
+  python3 scripts/collect_stream.py \
+    --def-name  gqa_ragged_prefill_causal_h5_kv1_d128 \
+    --model-key llama-4-scout \
+    --model-path /path/to/model \
+    --batch-sizes 64 128 \
+    --pr-num 265 \
+    --extra-server-flag --disable-radix-cache --disable-piecewise-cuda-graph
+
+# Paged prefill — add enable-deterministic-inference
+tools/gpu-lock --gpus 8 --exec-timeout 10800 -- \
+  python3 scripts/collect_stream.py \
+    --def-name  gqa_paged_prefill_causal_h5_kv1_d128_ps64 \
+    --model-key llama-4-scout-ps64 \
+    --model-path /path/to/model \
+    --batch-sizes 64 128 \
+    --pr-num 264 \
+    --extra-server-flag --disable-cuda-graph --enable-deterministic-inference
 ```
+
+**Streaming workflow per batch size:**
+1. `bench_serving.py` with `DUMP_MAX_COUNT=500` (exhausted in round 1 of 2)
+2. `sanitize_dumps.py --max-new-workloads 4` — appends 4 diverse workloads
+3. Incremental HF push: updated JSONL + new blobs (no deletes)
+4. `rm -rf` dump dir
+
+After all batch sizes: `flashinfer-bench run` eval → push trace → PR2 done.
+
+**Key flags:**
+- `--dump-count 500` (default) — budget per server session
+- `--workloads-per-batch 4` (default) — workloads added per batch size
+- `--num-batches 2` (default) — inference rounds; budget typically hit in round 1
+- `--no-eval` — skip eval+trace push (useful when flashinfer-bench is unavailable)
+- `--no-push` — dry run: collect and sanitize without uploading
+- `--replace-first` — replace instead of append on first batch size
 
 **Auto-detection from definition tags:**
 - `tp:N` → sets `--tp N` (use `CUDA_VISIBLE_DEVICES=0,0` to simulate TP=2 on 1 GPU)
@@ -58,15 +102,69 @@ FLASHINFER_DUMP_DIR=./workload_dumps_<timestamp>
 FLASHINFER_DUMP_SAFETENSORS=1
 FLASHINFER_DUMP_INCLUDE=<fi_api patterns>   # only log matching API calls
 FLASHINFER_DUMP_EXCLUDE=*.__init__
-FLASHINFER_DUMP_MAX_COUNT=50000
+FLASHINFER_DUMP_MAX_COUNT=500              # ~4 batches × 16 layers × 8 TP ranks per session
 FLASHINFER_DUMP_MAX_SIZE_GB=30
 ```
 
+**DUMP_MAX_COUNT sizing**: with `--restart-per-batch-size`, each server session independently counts toward DUMP_MAX_COUNT.  500 covers ~4 full forward passes for TP=8, 16-layer models (4 × 16 × 8 = 512 run() calls). Use 500 as the standard value when collecting per-batch-size.
+
+### Phase 2b (optional): Piggyback definition trace dump
+
+Setting `FLASHINFER_TRACE_DUMP=1` and `FLASHINFER_TRACE_DUMP_DIR=<dir>` alongside the
+logging vars above tells FlashInfer to write a Definition JSON for every
+`@flashinfer_api(trace=...)`-decorated call (one file per unique (op, shape)). This means
+**one SGLang run can produce both workload tensors and definition JSONs**, which is the
+fastest way to pick up a shape that turned out to be missing from the dataset (typical
+case: a new page-size variant or a quant-config variant).
+
+```bash
+export FLASHINFER_TRACE_DUMP=1
+export FLASHINFER_TRACE_DUMP_DIR=tmp/dumps/fi_trace_{def_name}
+# ...your existing FLASHINFER_LOGLEVEL/FLASHINFER_DUMP_* vars stay unchanged...
+```
+
+After the run, stage the new JSONs into the dataset with the snippet from
+[`/extract-kernel-definitions` Path A3](../extract-kernel-definitions/SKILL.md#a3-dedupe-and-stage-into-the-dataset),
+then normalize them for the validator with the
+[A3b](../extract-kernel-definitions/SKILL.md#a3b-normalize-the-staged-jsons-for-flashinfer-bench-validate)
+fix-up snippet (the dumper's `def _xxx_reference` and `dtype: "unknown"` need
+patching).
+The trace dump is independent of the logging API and adds negligible overhead, so it's
+safe to leave on for any collection run. Skip it only when the definitions are already
+known-correct and stable.
+
 ### Phase 3: SGLang Inference
 
-**Inference source**: real ShareGPT prompts (from `--dataset` path or downloaded from HuggingFace `anon8231489123/ShareGPT_Vicuna_unfiltered`). Falls back to synthetic prompts only if ShareGPT is unavailable.
+**Inference source**: synthetic random prompts (default, `--dataset random`) or real ShareGPT prompts (`--dataset sharegpt`).
 
-**Batch sizes**: `[8, 32, 64, 128]` — powers of 2 matching SGLang CUDA graph capture points, run 4 rounds each with fresh ShareGPT slices for natural KV-length diversity.
+- **`random`** (default): generates token-id prompts of a chosen length via `sample_random_requests` (ported from InferenceX `utils/bench_serving/benchmark_serving.py`). Use when you need controlled prefill length and a guaranteed decode budget. Each request decodes for exactly `--osl` tokens because `ignore_eos=True` is on by default.
+  - Recommended pairs: `--isl 1024 --osl 1024` (decode-heavy, big-batch decode shapes) and `--isl 8192 --osl 1024` (prefill-heavy).
+  - `--random-range-ratio` jitters lengths uniformly in `[ratio*len, len]`. Leave at `1.0` for exact lengths.
+- **`sharegpt`**: real prompts from `anon8231489123/ShareGPT_Vicuna_unfiltered`. Length distribution is uncontrolled; use only when prompt realism matters more than coverage.
+
+**Batch sizes**: `[8, 32, 64, 128]` — powers of 2 matching SGLang CUDA graph capture points, run multiple rounds each for KV-length diversity.
+
+**Dispatch**: sustained inflight (matches InferenceX `--request-rate inf`). sglang's async semaphore caps concurrent requests at `batch_size` and backfills on each completion, so new prefills overlap with ongoing decodes — yielding mixed prefill+decode batches and varied intra-batch kv_lens.
+
+**Per-batch-size isolation** (`--restart-per-batch-size`): pass this flag to `bench_serving.py` when using `FLASHINFER_DUMP_MAX_COUNT`.  Without it, the first batch size exhausts the dump budget (DUMP_MAX_COUNT is a global counter per server process) and later batch sizes capture nothing.  With it, each batch size gets its own server session and therefore its own fresh counter.
+
+Standard collection invocation with isolation:
+```bash
+FLASHINFER_DUMP_MAX_COUNT=500 \
+FLASHINFER_DUMP_INCLUDE="BatchDecodeWithPagedKVCacheWrapper*" \
+FLASHINFER_DUMP_EXCLUDE="*.__init__" \
+... \
+python3 examples/sglang_bench/bench_serving.py \
+  --model <model-key> \
+  --model-path /path/to/model \
+  --dataset random --isl 1024 --osl 1024 \
+  --batch-sizes 64 128 \
+  --num-batches 4 \
+  --restart-per-batch-size \
+  --disable-cuda-graph
+```
+
+For prefill-heavy coverage, run a second pass with `--isl 8192 --osl 1024`. For ShareGPT prompts pass `--dataset sharegpt` (no `--isl`/`--osl` needed).
 
 **Three execution modes** (chosen automatically based on definition type):
 

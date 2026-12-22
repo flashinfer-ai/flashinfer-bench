@@ -182,32 +182,17 @@ Missing GDN definitions: TP=1 prefill and decode (qk16_v32). Missing GQA: h=8, k
 
 ## Qwen3.5 35B A3B
 
-**Architecture**: 28 layers total — 20 GDN (linear attention) + 8 GQA (standard attention), all layers use MoE FFN. Standard serving configuration: **TP=2**. Shares GDN/GQA architecture with Qwen3 Next 80B A3B but at smaller scale (hidden=2048, head_dim=256 for GQA, head_dim=128 for GDN).
+The [text model](https://huggingface.co/Qwen/Qwen3.5-35B-A3B/blob/main/config.json) has 40 decoder layers. Each group of four uses three Gated DeltaNet (GDN) layers and one GQA layer, for 30 GDN and 10 GQA layers in total.
+
+For GDN decode at **TP=2**, each rank has 8 query heads, 8 key heads and 16 value heads, each of dimension 128. Qwen3.5 reuses the [single-token GDN decode definition](https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/main/definitions/gdn/gdn_decode_qk8_v16_d128_k_last.json) and [workloads](https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/main/workloads/gdn/gdn_decode_qk8_v16_d128_k_last.jsonl) captured for Qwen3 Next.
 
 | Definition | Op Type | Status |
 |-----------|---------|:------:|
 | `gdn_decode_qk8_v16_d128_k_last` | gdn TP=2 | ✅ |
-| `gdn_prefill_qk8_v16_d128_k_last` | gdn TP=2 | ❌ |
-| `gdn_mtp_qk8_v16_d128_k_last` | gdn TP=2 | ❌ |
-| `gemm_n16_k2048` | gemm | ❌ |
-| `gemm_n256_k2048` | gemm | ❌ |
-| `gemm_n512_k2048` | gemm | ❌ |
-| `gemm_n2048_k256` | gemm | ❌ |
-| `gemm_n2048_k2048` | gemm | ❌ |
-| `gemm_n4096_k2048` | gemm | ❌ |
-| `gemm_n4608_k2048` | gemm | ❌ |
-| `gqa_paged_decode_h8_kv1_d256_ps1` | gqa_paged TP=2 | ❌ |
-| `gqa_paged_prefill_causal_h8_kv1_d256_ps1` | gqa_paged TP=2 | ❌ |
-| `moe_bf16_topk8_e256_h2048_i256` | moe | ❌ |
-| `gemma_fused_add_rmsnorm_h2048` | rmsnorm | ❌ |
-| `gemma_rmsnorm_h2048` | rmsnorm | ❌ |
-| `gemma_rmsnorm_h256` | rmsnorm | ❌ |
-| `top_k_top_p_sampling_from_probs_v248320` | sampling | ❌ |
 
-**Coverage**: 1 / 17 definitions present.
+**Coverage** is partial. The 54 recorded workloads span seven batch sizes from 1 to 64.
 
 ---
-
 
 ## Llama 3.1 / 3.3 70B
 
@@ -224,15 +209,15 @@ Llama 3.1 70B and 3.3 70B share identical architecture dimensions; only training
 | `gqa_paged_decode_h16_kv2_d128_ps1` | gqa_paged TP=4 | ✅ |
 | `gqa_paged_decode_h16_kv2_d128_ps64` | gqa_paged TP=4 | ✅ |
 | `gqa_ragged_prefill_causal_h16_kv2_d128` | gqa_ragged TP=4 | ✅ |
-| `gemm_n10240_k8192` | gemm | ❌ |
-| `gemm_n8192_k8192` | gemm | ❌ |
-| `gemm_n57344_k8192` | gemm | ❌ |
-| `gemm_n8192_k28672` | gemm | ❌ |
+| `gemm_n10240_k8192` | gemm | 🟡 |
+| `gemm_n8192_k8192` | gemm | 🟡 |
+| `gemm_n57344_k8192` | gemm | 🟡 |
+| `gemm_n8192_k28672` | gemm | 🟡 |
 | `top_k_sampling_from_probs_v128256` | sampling | ✅ |
 | `top_k_top_p_sampling_from_probs_v128256` | sampling | ✅ |
 | `top_p_sampling_from_probs_v128256` | sampling | ✅ |
 
-**Coverage**: 8 / 14 definitions present. GQA kernels shared with Qwen3-32B (same h=16, kv=2, d=128 at TP=4). Missing: rmsnorm h8192, all GEMM definitions for hidden=8192.
+**Coverage**: 14 / 14 definitions present. GQA kernels shared with Qwen3-32B (same h=16, kv=2, d=128 at TP=4).
 
 ---
 
@@ -244,11 +229,11 @@ Llama 3.1 70B and 3.3 70B share identical architecture dimensions; only training
 |-----------|---------|:------:|
 | `rmsnorm_h3072` | rmsnorm | 🟡 |
 | `fused_add_rmsnorm_h3072` | rmsnorm | 🟡 |
-| `gqa_paged_prefill_causal_h24_kv8_d128_ps1` | gqa_paged | ❌ |
-| `gqa_paged_prefill_causal_h24_kv8_d128_ps64` | gqa_paged | ❌ |
+| `gqa_paged_prefill_causal_h24_kv8_d128_ps1` | gqa_paged | ✅ |
+| `gqa_paged_prefill_causal_h24_kv8_d128_ps64` | gqa_paged | ✅ |
 | `gqa_paged_decode_h24_kv8_d128_ps1` | gqa_paged | ✅ |
 | `gqa_paged_decode_h24_kv8_d128_ps64` | gqa_paged | ✅ |
-| `gqa_ragged_prefill_causal_h24_kv8_d128` | gqa_ragged | ❌ |
+| `gqa_ragged_prefill_causal_h24_kv8_d128` | gqa_ragged | ✅ |
 | `gemm_n5120_k3072` | gemm | 🟡 |
 | `gemm_n3072_k3072` | gemm | 🟡 |
 | `gemm_n16384_k3072` | gemm | 🟡 |
@@ -257,7 +242,7 @@ Llama 3.1 70B and 3.3 70B share identical architecture dimensions; only training
 | `top_k_top_p_sampling_from_probs_v128256` | sampling | ✅ |
 | `top_p_sampling_from_probs_v128256` | sampling | ✅ |
 
-**Coverage**: 7 / 14 definitions present. Missing: all GQA definitions for hidden=3072.
+**Coverage**: 6 / 14 definitions present. GQA ragged prefill kernel added. Missing: rmsnorm h3072, paged GQA variants, and GEMM kernels for hidden=3072.
 
 ---
 
@@ -385,15 +370,15 @@ At tensor parallelism TP=2, attention head counts are halved (48→24 q-heads, 8
 | `gqa_paged_decode_h28_kv4_d128_ps1` | gqa_paged | ❌ |
 | `gqa_paged_decode_h28_kv4_d128_ps64` | gqa_paged | ❌ |
 | `gqa_ragged_prefill_causal_h28_kv4_d128` | gqa_ragged | ❌ |
-| `gemm_n4608_k3584` | gemm | ❌ |
-| `gemm_n3584_k3584` | gemm | ❌ |
-| `gemm_n37888_k3584` | gemm | ❌ |
-| `gemm_n3584_k18944` | gemm | ❌ |
-| `top_k_sampling_from_probs_v151936` | sampling | ✅ |
-| `top_k_top_p_sampling_from_probs_v151936` | sampling | ✅ |
-| `top_p_sampling_from_probs_v151936` | sampling | ✅ |
+| `gemm_n4608_k3584` | gemm | 🟡 |
+| `gemm_n3584_k3584` | gemm | 🟡 |
+| `gemm_n37888_k3584` | gemm | 🟡 |
+| `gemm_n3584_k18944` | gemm | 🟡 |
+| `top_k_sampling_from_probs_v152064` | sampling | 🟡 |
+| `top_k_top_p_sampling_from_probs_v152064` | sampling | 🟡 |
+| `top_p_sampling_from_probs_v152064` | sampling | 🟡 |
 
-**Coverage**: 3 / 14 definitions present. Missing: all rmsnorm, GQA, and GEMM definitions for hidden=3584.
+**Coverage**: 9 / 14 definitions present. Missing: all rmsnorm, GQA, and GEMM definitions for hidden=3584.
 
 ---
 
@@ -414,9 +399,9 @@ At tensor parallelism TP=2, attention head counts are halved (48→24 q-heads, 8
 | `gemm_n8192_k8192` | gemm | ❌ |
 | `gemm_n59392_k8192` | gemm | ❌ |
 | `gemm_n8192_k29696` | gemm | ❌ |
-| `top_k_sampling_from_probs_v151936` | sampling | ✅ |
-| `top_k_top_p_sampling_from_probs_v151936` | sampling | ✅ |
-| `top_p_sampling_from_probs_v151936` | sampling | ✅ |
+| `top_k_sampling_from_probs_v152064` | sampling | 🟡 |
+| `top_k_top_p_sampling_from_probs_v152064` | sampling | 🟡 |
+| `top_p_sampling_from_probs_v152064` | sampling | 🟡 |
 
 **Coverage**: 3 / 14 definitions present. Missing: rmsnorm h8192, all GQA definitions (h8_kv1_d128 at TP=8), all GEMM definitions for hidden=8192.
 
@@ -468,7 +453,7 @@ At tensor parallelism TP=2, attention head counts are halved (48→24 q-heads, 8
 | `top_k_top_p_sampling_from_probs_v151936` | sampling | ✅ |
 | `top_p_sampling_from_probs_v151936` | sampling | ✅ |
 
-**Coverage**: 10 / 14 definitions present. RMSNorm shared with Qwen3 14B (same hidden=5120). GQA kernels shared with Llama 3.1/3.3 70B (same h=16, kv=2, d=128 at TP=4). Sampling shared with other Qwen3 models (same vocab=151936). Missing: all GEMM definitions.
+**Coverage**: 10 / 14 definitions present. RMSNorm shared with Qwen3 14B (same hidden=5120). GQA kernels shared with Llama 3.1/3.3 70B (same h=16, kv=2, d=128 at TP=4). Missing: all GEMM definitions.
 
 ---
 
@@ -518,11 +503,12 @@ Kimi K2 uses DeepSeek V3-style MLA with the same kv_lora_rank=512 and qk_rope_he
 | `mla_ragged_prefill_causal_h8_qk192_vo128` | mla_ragged | 🟡 |
 | `moe_fp8_block_scale_ds_routing_topk8_ng1_kg1_e384_h7168_i2048` | moe EP=1 | 🟡 |
 | `moe_fp8_block_scale_ds_routing_topk8_ng?_kg?_e96_h7168_i2048` | moe EP=4 | ❌ |
+| `moe_fp8_block_scale_ds_routing_topk8_ng1_kg1_e48_h7168_i2048` | moe EP=8 | 🟡 |
 | `top_k_sampling_from_probs_v160000` | sampling | ❌ |
 | `top_k_top_p_sampling_from_probs_v160000` | sampling | ❌ |
 | `top_p_sampling_from_probs_v160000` | sampling | ❌ |
 
-**Coverage**: 5 / 14 definitions present. RMSNorm definitions are shared with DeepSeek V3 (same hidden=7168 and sub-module dims). MoE EP=1 definition added. All MLA defs require new h=8 variants; MoE EP=4 variant (e=96) and sampling (v=160000) still missing.
+**Coverage**: 6 / 15 definitions present. RMSNorm definitions are shared with DeepSeek V3 (same hidden=7168 and sub-module dims). MoE EP=1 and EP=8 definitions added. All MLA defs require new h=8 variants; MoE EP=4 variant (e=96) and sampling (v=160000) still missing.
 
 ---
 
@@ -586,47 +572,45 @@ Kimi K2 uses DeepSeek V3-style MLA with the same kv_lora_rank=512 and qk_rope_he
 |-----------|---------|:------:|
 | `rmsnorm_h5120` | rmsnorm | 🟡 |
 | `fused_add_rmsnorm_h5120` | rmsnorm | 🟡 |
-| `gqa_paged_prefill_causal_h5_kv1_d128_ps1` | gqa_paged TP=8 | 🟡 |
-| `gqa_paged_prefill_causal_h5_kv1_d128_ps64` | gqa_paged TP=8 | ❌ |
-| `gqa_paged_decode_h5_kv1_d128_ps1` | gqa_paged TP=8 | 🟡 |
-| `gqa_paged_decode_h5_kv1_d128_ps64` | gqa_paged TP=8 | ❌ |
+| `gqa_paged_prefill_causal_h5_kv1_d128_ps1` | gqa_paged TP=8 | ✅ |
+| `gqa_paged_prefill_causal_h5_kv1_d128_ps64` | gqa_paged TP=8 | 🟡 |
+| `gqa_paged_decode_h5_kv1_d128_ps1` | gqa_paged TP=8 | ✅ |
+| `gqa_paged_decode_h5_kv1_d128_ps64` | gqa_paged TP=8 | 🟡 |
 | `gqa_ragged_prefill_causal_h5_kv1_d128` | gqa_ragged TP=8 | 🟡 |
 | MoE experts (top-1, 16 experts, standard routing) | moe | — |
 | `trtllm_fp4_block_scale_moe_topk1_e16_h5120_i8192` | moe (TRT-LLM FP4, Llama4 routing) | 🟡 |
 | `trtllm_fp4_block_scale_routed_moe_topk1_e16_h5120_i8192` | moe (TRT-LLM FP4 routed, Llama4 routing) | 🟡 |
 | `trtllm_fp8_per_tensor_scale_moe_topk1_e16_h5120_i8192` | moe (TRT-LLM FP8) | 🟡 |
-| `top_k_sampling_from_probs_v202048` | sampling | ❌ |
-| `top_k_top_p_sampling_from_probs_v202048` | sampling | ❌ |
-| `top_p_sampling_from_probs_v202048` | sampling | ❌ |
+| `top_k_sampling_from_probs_v202048` | sampling | 🟡 |
+| `top_k_top_p_sampling_from_probs_v202048` | sampling | 🟡 |
+| `top_p_sampling_from_probs_v202048` | sampling | 🟡 |
 
-**Coverage**: 4 / 10 referenced definitions present. rmsnorm h5120 shared with Qwen3 14B. TRT-LLM FP4 + FP8 MoE kernels added (top-1, 16 experts, Llama4 routing). Missing: all GQA defs (h=5 per device), sampling v202048.
+**Coverage**: 8 / 13 definitions present. rmsnorm h5120 shared with Qwen3 14B. TRT-LLM FP4 + FP8 MoE kernels added (top-1, 16 experts, Llama4 routing). Missing: ps64 GQA variants (no definition files), sampling v202048.
 
 ---
 
 ## Llama 4 Maverick 17B-128E
 
-**Architecture**: Same base architecture as Llama 4 Scout but with 128 total experts (vs 16). Standard serving configuration: **TP=8** (from sgl-cookbook).
-
-> **Note**: Exact config.json values are pending verification from HuggingFace.
+**Architecture**: Same base architecture as Llama 4 Scout but with 128 total experts (vs 16). Standard serving configuration: **TP=8** (from sgl-cookbook). hidden_size=5120, 40 q-heads, 8 kv-heads, head_dim=128, intermediate_size=8192.
 
 | Definition | Op Type | Status |
 |-----------|---------|:------:|
 | `rmsnorm_h5120` | rmsnorm | 🟡 |
 | `fused_add_rmsnorm_h5120` | rmsnorm | 🟡 |
-| `gqa_paged_prefill_causal_h5_kv1_d128_ps1` | gqa_paged TP=8 | 🟡 |
-| `gqa_paged_prefill_causal_h5_kv1_d128_ps64` | gqa_paged TP=8 | ❌ |
-| `gqa_paged_decode_h5_kv1_d128_ps1` | gqa_paged TP=8 | 🟡 |
-| `gqa_paged_decode_h5_kv1_d128_ps64` | gqa_paged TP=8 | ❌ |
+| `gqa_paged_prefill_causal_h5_kv1_d128_ps1` | gqa_paged TP=8 | ✅ |
+| `gqa_paged_prefill_causal_h5_kv1_d128_ps64` | gqa_paged TP=8 | 🟡 |
+| `gqa_paged_decode_h5_kv1_d128_ps1` | gqa_paged TP=8 | ✅ |
+| `gqa_paged_decode_h5_kv1_d128_ps64` | gqa_paged TP=8 | 🟡 |
 | `gqa_ragged_prefill_causal_h5_kv1_d128` | gqa_ragged TP=8 | 🟡 |
 | MoE experts (top-1, 128 experts, standard routing) | moe | — |
 | `trtllm_fp4_block_scale_moe_topk1_e128_h5120_i8192` | moe (TRT-LLM FP4, Llama4 routing) | 🟡 |
 | `trtllm_fp4_block_scale_routed_moe_topk1_e128_h5120_i8192` | moe (TRT-LLM FP4 routed, Llama4 routing) | 🟡 |
 | `trtllm_fp8_per_tensor_scale_moe_topk1_e128_h5120_i8192` | moe (TRT-LLM FP8) | 🟡 |
-| `top_k_sampling_from_probs_v202048` | sampling | ❌ |
-| `top_k_top_p_sampling_from_probs_v202048` | sampling | ❌ |
-| `top_p_sampling_from_probs_v202048` | sampling | ❌ |
+| `top_k_sampling_from_probs_v202048` | sampling | 🟡 |
+| `top_k_top_p_sampling_from_probs_v202048` | sampling | 🟡 |
+| `top_p_sampling_from_probs_v202048` | sampling | 🟡 |
 
-**Coverage**: 4 / 10 referenced definitions present. rmsnorm h5120 shared with Qwen3 14B. TRT-LLM FP4 + FP8 MoE kernels added (top-1, 128 experts, Llama4 routing). Same base dimensions as Llama 4 Scout; MoE expert count differs. Missing: all GQA defs (h=5 per device), sampling v202048.
+**Coverage**: 10 / 13 definitions present. rmsnorm h5120 shared with Qwen3 14B. TRT-LLM FP4 + FP8 MoE kernels added (top-1, 128 experts, Llama4 routing). Same base dimensions as Llama 4 Scout; MoE expert count differs. ps1 GQA workloads collected; ps64 definitions present but workloads pending.
 
 ---
 
@@ -769,7 +753,7 @@ Note: `hidden_size=5376` is non-standard; head_dim is explicitly 128 (not 5376/3
 | `top_k_top_p_sampling_from_probs_v151936` | sampling | ✅ |
 | `top_p_sampling_from_probs_v151936` | sampling | ✅ |
 
-**Coverage**: 14 / 14 definitions present. Sampling definitions are shared with Qwen2.5 and other Qwen3 models (same vocab=151936) which already have workloads collected. The rmsnorm_h5120 definition is also shared with Mistral Nemo 12B, Mistral Small 3.1 24B, Phi-4 14B, and Llama 4 Scout/Maverick. Non-sampling workloads not yet collected.
+**Coverage**: 14 / 14 definitions present. The rmsnorm_h5120 definition is also shared with Mistral Nemo 12B, Mistral Small 3.1 24B, Phi-4 14B, and Llama 4 Scout/Maverick. Non-sampling workloads not yet collected.
 
 ---
 
